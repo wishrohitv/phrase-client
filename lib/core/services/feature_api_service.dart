@@ -8,15 +8,12 @@ import '../network/dio_client.dart';
 class FeatureApiService {
   final Dio _dio = DioClient.instance.dio;
 
-  /// Get all features
+  /// List all features
   Future<List<Feature>> getFeatures() async {
     try {
       final response = await _dio.get(ApiConstants.features);
       final apiResponse = ApiResponse.fromDioData(response.data);
-      final List<dynamic>? list = apiResponse.data as List<dynamic>?;
-      if (list == null) {
-        throw const ApiException('Failed to fetch features: no data returned');
-      }
+      final list = apiResponse.data is List ? apiResponse.data as List : [];
       return list
           .map((e) => Feature.fromJson(e as Map<String, dynamic>))
           .toList();
@@ -27,7 +24,7 @@ class FeatureApiService {
     }
   }
 
-  /// Get a single feature by ID
+  /// Get feature by ID
   Future<Feature> getFeatureById(String id) async {
     try {
       final response = await _dio.get(ApiConstants.featureById(id));
@@ -50,7 +47,7 @@ class FeatureApiService {
   Future<Feature> createFeature({
     required String title,
     required String description,
-    required bool isActive,
+    bool isActive = true,
     String? imageUrl,
   }) async {
     try {
@@ -60,7 +57,7 @@ class FeatureApiService {
           'title': title,
           'description': description,
           'is_active': isActive,
-          if (imageUrl?.isNotEmpty ?? false) 'image_url': imageUrl,
+          if (imageUrl != null) 'image_url': imageUrl,
         },
       );
       final apiResponse = ApiResponse.fromDioData(response.data);
@@ -78,7 +75,7 @@ class FeatureApiService {
     }
   }
 
-  /// Update a feature
+  /// Update an existing feature
   Future<Feature> updateFeature({
     required String id,
     String? title,
@@ -88,12 +85,12 @@ class FeatureApiService {
   }) async {
     try {
       final response = await _dio.patch(
-        '${ApiConstants.features}/$id',
+        ApiConstants.featureById(id),
         data: {
-          if (title?.isNotEmpty ?? false) 'title': title,
-          if (description?.isNotEmpty ?? false) 'description': description,
+          if (title != null) 'title': title,
+          if (description != null) 'description': description,
           if (isActive != null) 'is_active': isActive,
-          if (imageUrl?.isNotEmpty ?? false) 'image_url': imageUrl,
+          if (imageUrl != null) 'image_url': imageUrl,
         },
       );
       final apiResponse = ApiResponse.fromDioData(response.data);
@@ -114,7 +111,7 @@ class FeatureApiService {
   /// Delete a feature
   Future<void> deleteFeature(String id) async {
     try {
-      await _dio.delete('${ApiConstants.features}/$id');
+      await _dio.delete(ApiConstants.featureById(id));
     } on ApiException {
       rethrow;
     } catch (e) {
