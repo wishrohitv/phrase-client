@@ -730,6 +730,26 @@ class PlanNotifier extends StateNotifier<PlanState> {
       rethrow;
     }
   }
+
+  Future<void> addFeatureToPlan(String planId, String featureId) async {
+    try {
+      await _planService.addFeatureToPlan(planId, featureId);
+      await loadPlans(); // Refresh plans to update features list
+    } catch (e) {
+      state = state.copyWith(error: e.toString());
+      rethrow;
+    }
+  }
+
+  Future<void> removeFeatureFromPlan(String planId, String featureId) async {
+    try {
+      await _planService.removeFeatureFromPlan(planId, featureId);
+      await loadPlans(); // Refresh plans to update features list
+    } catch (e) {
+      state = state.copyWith(error: e.toString());
+      rethrow;
+    }
+  }
 }
 
 final planProvider = StateNotifierProvider<PlanNotifier, PlanState>(
