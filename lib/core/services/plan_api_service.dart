@@ -9,165 +9,123 @@ import '../network/dio_client.dart';
 class PlanApiService {
   final Dio _dio = DioClient.instance.dio;
 
-  /// List all plans
-  Future<List<Plan>> getPlans() async {
-    try {
-      final response = await _dio.get(ApiConstants.plans);
-      final apiResponse = ApiResponse.fromDioData(response.data);
-      final list = apiResponse.data is List ? apiResponse.data as List : [];
-      return list.map((e) => Plan.fromJson(e as Map<String, dynamic>)).toList();
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw const ApiException('Failed to fetch plans');
+  /// `GET /plan?status=active|discountinued` (admin only).
+  Future<List<Plan>> getPlans({String status = 'active'}) async {
+    final response = await _dio.get(
+      ApiConstants.plans,
+      queryParameters: {'status': status},
+    );
+    final apiResponse = ApiResponse.fromDioData(response.data);
+    final list = apiResponse.data;
+    if (list is! List) {
+      throw const ApiException('Unexpected response: plan list missing.');
     }
+    return list
+        .whereType<Map>()
+        .map((e) => Plan.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
-  /// Get plan by ID
-  Future<Plan> getPlanById(String id) async {
-    try {
-      final response = await _dio.get(ApiConstants.planById(id));
-      final apiResponse = ApiResponse.fromDioData(response.data);
-      final data = apiResponse.data;
-      if (data is! Map<String, dynamic>) {
-        throw const ApiException(
-          'Unexpected response: plan data is not a valid object',
-        );
-      }
-      return Plan.fromJson(data);
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw const ApiException('Failed to fetch plan');
-    }
-  }
-
-  /// Create a new plan
+  /// `POST /plan` (admin only).
   Future<Plan> createPlan({
     required String name,
-    required double price,
-    required String description,
-    required List<String> features,
-    bool isActive = true,
+    required double priceAmount,
+    required String benefit,
+    required String status,
+    required String planBillingType,
   }) async {
-    try {
-      final response = await _dio.post(
-        ApiConstants.plans,
-        data: {
-          'name': name,
-          'price': price,
-          'description': description,
-          'features': features,
-          'is_active': isActive,
-        },
-      );
-      final apiResponse = ApiResponse.fromDioData(response.data);
-      final data = apiResponse.data;
-      if (data is! Map<String, dynamic>) {
-        throw const ApiException(
-          'Unexpected response: plan data is not a valid object',
-        );
-      }
-      return Plan.fromJson(data);
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw const ApiException('Failed to create plan');
+    final response = await _dio.post(
+      ApiConstants.plans,
+      data: {
+        'name': name,
+        'price_amount': priceAmount,
+        'benefit': benefit,
+        'status': status,
+        'plan_billing_type': planBillingType,
+      },
+    );
+    final apiResponse = ApiResponse.fromDioData(response.data);
+    final data = apiResponse.data;
+    if (data is! Map) {
+      throw const ApiException('Unexpected response: plan data missing.');
     }
+    return Plan.fromJson(Map<String, dynamic>.from(data));
   }
 
-  /// Update an existing plan
-  Future<Plan> updatePlan({
-    required String id,
-    String? name,
-    double? price,
-    String? description,
-    List<String>? features,
-    bool? isActive,
+  /// `PATCH /plan` (admin only). The id is part of the body.
+  Future<void> updatePlan({
+    required int id,
+    double? priceAmount,
+    String? benefit,
+    String? status,
   }) async {
-    try {
-      final response = await _dio.patch(
-        ApiConstants.planById(id),
-        data: {
-          if (name != null) 'name': name,
-          if (price != null) 'price': price,
-          if (description != null) 'description': description,
-          if (features != null) 'features': features,
-          if (isActive != null) 'is_active': isActive,
-        },
+    if (priceAmount == null && benefit == null && status == null) {
+      throw const ApiException('Nothing to update.');
+    }
+    final payload = <String, dynamic>{'id': id};
+    if (priceAmount != null) payload['price_amount'] = priceAmount;
+    if (benefit != null) payload['benefit'] = benefit;
+    if (status != null) payload['status'] = status;
+    await _dio.patch(ApiConstants.plans, data: payload);
+  }
+
+  /// `DELETE /plan/{plan_id}` (admin only).
+  Future<void> deletePlan(int id) async {
+    await _dio.delete(ApiConstants.planById(id));
+  }
+
+  /// `GET /plan/feature` (admin only).
+  ///
+  /// Returns plans grouped with their attached features. Plans without any
+  /// attached feature are omitted by the backend.
+  Future<List<PlanWithFeatures>> getPlanFeatures({
+    String? planStatus,
+    String? billingType,
+  }) async {
+    final params = <String, dynamic>{};
+    if (planStatus != null) params['plan_status'] = planStatus;
+    if (billingType != null) params['billing_type'] = billingType;
+    final response = await _dio.get(
+      ApiConstants.planFeatures,
+      queryParameters: params.isEmpty ? null : params,
+    );
+    final apiResponse = ApiResponse.fromDioData(response.data);
+    final list = apiResponse.data;
+    if (list is! List) {
+      throw const ApiException(
+        'Unexpected response: plan feature list missing.',
       );
-      final apiResponse = ApiResponse.fromDioData(response.data);
-      final data = apiResponse.data;
-      if (data is! Map<String, dynamic>) {
-        throw const ApiException(
-          'Unexpected response: plan data is not a valid object',
-        );
-      }
-      return Plan.fromJson(data);
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw const ApiException('Failed to update plan');
     }
+    return list
+        .whereType<Map>()
+        .map((e) => PlanWithFeatures.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
-  /// List all features in a plan
-  Future<List<PlanFeature>> getPlanFeatures(String planId) async {
-    try {
-      final response = await _dio.get(ApiConstants.planFeatures);
-      final apiResponse = ApiResponse.fromDioData(response.data);
-      final list = apiResponse.data is List ? apiResponse.data as List : [];
-      return list
-          .map((e) => PlanFeature.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw const ApiException('Failed to fetch plan features');
+  /// `POST /plan/feature` (admin only).
+  Future<PlanFeature> addFeatureToPlan({
+    required int planId,
+    required int featureId,
+    required int usageLimit,
+  }) async {
+    final response = await _dio.post(
+      ApiConstants.planFeatures,
+      data: {
+        'plan_id': planId,
+        'feature_id': featureId,
+        'usage_limit': usageLimit,
+      },
+    );
+    final apiResponse = ApiResponse.fromDioData(response.data);
+    final data = apiResponse.data;
+    if (data is! Map) {
+      throw const ApiException('Unexpected response: plan feature missing.');
     }
+    return PlanFeature.fromJson(Map<String, dynamic>.from(data));
   }
 
-  /// Add a feature to a plan
-  Future<PlanFeature> addFeatureToPlan(String planId, String featureId) async {
-    try {
-      final response = await _dio.post(
-        ApiConstants.planFeatures,
-        data: {'plan_id': planId, 'feature_id': featureId},
-      );
-      final apiResponse = ApiResponse.fromDioData(response.data);
-      final data = apiResponse.data;
-      if (data is! Map<String, dynamic>) {
-        throw const ApiException(
-          'Unexpected response: plan feature data is not a valid object',
-        );
-      }
-      return PlanFeature.fromJson(data);
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw const ApiException('Failed to add feature to plan');
-    }
-  }
-
-  /// Remove a feature from a plan
-  Future<void> removeFeatureFromPlan(String planId, String featureId) async {
-    try {
-      await _dio.delete('${ApiConstants.planFeatures}/$planId/$featureId');
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw const ApiException('Failed to remove feature from plan');
-    }
-  }
-
-  /// Delete a plan
-  Future<void> deletePlan(String id) async {
-    try {
-      await _dio.delete(ApiConstants.planById(id));
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw const ApiException('Failed to delete plan');
-    }
+  /// `DELETE /plan/feature/{plan_feature_id}` (admin only).
+  Future<void> removeFeatureFromPlan(int planFeatureId) async {
+    await _dio.delete(ApiConstants.planFeatureById(planFeatureId));
   }
 }

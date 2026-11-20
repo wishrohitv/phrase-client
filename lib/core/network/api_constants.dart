@@ -13,33 +13,32 @@ abstract class ApiConstants {
   static const String verifyResetPassword = '/auth/verify-reset-password';
 
   // ── User ────────────────────────────────────────────────────────────────
-  static const String users = '/users';
-  static const String userProfile = '/users/me';
-  static String userById(String userId) => '/users/$userId';
+  static const String usersMe = '/users/me';
+  static const String userSubscription = '/users/subscription';
+  static String userById(int userId) => '/users/$userId';
 
   // ── Chats ───────────────────────────────────────────────────────────────
   static const String chats = '/chat';
-  static String chatMessages(String uid) => '/chat/$uid/message';
   static String chatById(String uid) => '/chat/$uid';
+  static String chatMessages(String uid) => '/chat/$uid/message';
 
   // ── Feature ─────────────────────────────────────────────────────────────
   static const String features = '/feature';
-  static String featureById(String id) => '/feature/$id';
 
   // ── Plan ────────────────────────────────────────────────────────────────
   static const String plans = '/plan';
   static const String planFeatures = '/plan/feature';
-  static String planFeatureById(String id) => '/plan/feature/$id';
-  static String planById(String id) => '/plan/$id';
+  static String planFeatureById(int id) => '/plan/feature/$id';
+  static String planById(int id) => '/plan/$id';
 
   // ── Title ───────────────────────────────────────────────────────────────
   static const String titleDiscover = '/title/discover';
   static const String titleSearch = '/title/search';
-  static String titleImdbId(String id) => '/title/$id';
+  static String titleImdbId(String imdbId) => '/title/$imdbId';
 
-  // ── Webhooks ────────────────────────────────────────────────────────────
-  static const String webhooks = '/webhooks';
-  static const String webhooksPayment = '/webhooks/payment';
+  // ── Billing ─────────────────────────────────────────────────────────────
+  static const String pricing = '/billing/pricing';
+  static const String checkout = '/billing/checkout';
 
   // ── Storage keys ────────────────────────────────────────────────────────
   static const String kAccessToken = 'access_token';

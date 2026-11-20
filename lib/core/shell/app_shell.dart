@@ -114,11 +114,25 @@ class _TopNavBar extends ConsumerWidget {
             // ── Nav links ───────────────────────────────────────────────────
             _NavLink(
               label: 'Movies',
-              active: activeRoute == AppRoutes.discover,
-              onTap: () => context.go(AppRoutes.discover),
+              active:
+                  activeRoute == AppRoutes.discover &&
+                  ref.watch(discoverFeatureTypeProvider) == 'movie',
+              onTap: () {
+                ref.read(discoverFeatureTypeProvider.notifier).state = 'movie';
+                context.go(AppRoutes.discover);
+              },
             ),
             const SizedBox(width: 24),
-            _NavLink(label: 'Series', active: false, onTap: () {}),
+            _NavLink(
+              label: 'Series',
+              active:
+                  activeRoute == AppRoutes.discover &&
+                  ref.watch(discoverFeatureTypeProvider) == 'tvshow',
+              onTap: () {
+                ref.read(discoverFeatureTypeProvider.notifier).state = 'tvshow';
+                context.go(AppRoutes.discover);
+              },
+            ),
             const SizedBox(width: 24),
             _NavLink(
               label: 'Library',
@@ -126,7 +140,11 @@ class _TopNavBar extends ConsumerWidget {
               onTap: () => context.go(AppRoutes.deck),
             ),
             const SizedBox(width: 24),
-            _NavLink(label: 'Progress', active: false, onTap: () {}),
+            _NavLink(
+              label: 'Progress',
+              active: false,
+              onTap: () => _comingSoon(context, 'Progress tracking'),
+            ),
 
             // ── Admin links (only show for admins) ─────────────────────────────
             if (isAdmin) ...[
@@ -152,36 +170,46 @@ class _TopNavBar extends ConsumerWidget {
               height: 36,
               child: TextField(
                 controller: searchController,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (_) => _submitSearch(context, ref),
                 style: const TextStyle(
                   fontSize: 14,
                   color: AppColors.textPrimary,
                   fontFamily: 'IBM Plex Sans',
                 ),
-                decoration: const InputDecoration(
-                  hintText: 'Search...',
-                  hintStyle: TextStyle(
+                decoration: InputDecoration(
+                  hintText: 'Search titles...',
+                  hintStyle: const TextStyle(
                     fontSize: 14,
                     color: AppColors.onSurfaceVariant,
                   ),
                   filled: true,
                   fillColor: AppColors.ui02,
-                  border: UnderlineInputBorder(
+                  border: const UnderlineInputBorder(
                     borderSide: BorderSide(color: AppColors.ui04),
                   ),
-                  enabledBorder: UnderlineInputBorder(
+                  enabledBorder: const UnderlineInputBorder(
                     borderSide: BorderSide(color: AppColors.ui04),
                   ),
-                  focusedBorder: UnderlineInputBorder(
+                  focusedBorder: const UnderlineInputBorder(
                     borderSide: BorderSide(color: AppColors.primary),
                   ),
-                  contentPadding: EdgeInsets.symmetric(
+                  contentPadding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 8,
                   ),
-                  suffixIcon: Icon(
-                    Icons.search,
-                    size: 20,
-                    color: AppColors.onSurfaceVariant,
+                  suffixIcon: IconButton(
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    onPressed: () => _submitSearch(context, ref),
+                    icon: const Icon(
+                      Icons.search,
+                      size: 20,
+                      color: AppColors.onSurfaceVariant,
+                    ),
                   ),
                   isDense: true,
                 ),
@@ -219,11 +247,34 @@ class _TopNavBar extends ConsumerWidget {
             ),
 
             const SizedBox(width: 4),
-            _IconNavBtn(icon: Icons.notifications_outlined),
+            _IconNavBtn(
+              icon: Icons.notifications_outlined,
+              onTap: () => _comingSoon(context, 'Notifications'),
+            ),
             const SizedBox(width: 4),
             _ProfileBtn(),
           ],
         ),
+      ),
+    );
+  }
+
+  void _submitSearch(BuildContext context, WidgetRef ref) {
+    final query = searchController.text.trim();
+    ref.read(searchQueryProvider.notifier).state = query;
+    ref.read(searchTypeProvider.notifier).state = null;
+    ref.read(searchYearProvider.notifier).state = null;
+    context.go(AppRoutes.search);
+  }
+
+  void _comingSoon(BuildContext context, String feature) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '$feature is coming soon.',
+          style: const TextStyle(fontFamily: 'IBM Plex Sans'),
+        ),
+        backgroundColor: AppColors.ui03,
       ),
     );
   }
@@ -272,7 +323,8 @@ class _NavLink extends StatelessWidget {
 
 class _IconNavBtn extends StatelessWidget {
   final IconData icon;
-  const _IconNavBtn({required this.icon});
+  final VoidCallback? onTap;
+  const _IconNavBtn({required this.icon, this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -280,7 +332,7 @@ class _IconNavBtn extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () {},
+        onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(6),
           child: Icon(icon, size: 22, color: AppColors.onSurfaceVariant),

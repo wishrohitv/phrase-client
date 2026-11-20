@@ -1,6 +1,6 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
-import 'package:dio/dio.dart';
 
 import '../data/mock_data.dart';
 import '../models/auth_tokens.dart';
@@ -10,11 +10,15 @@ import '../models/genre.dart';
 import '../models/movie.dart';
 import '../models/plan.dart';
 import '../models/plan_feature.dart';
+import '../models/subscription.dart';
 import '../models/title/title.dart';
+import '../models/translation.dart';
 import '../models/user.dart';
 import '../models/vocab_term.dart';
+import '../network/dio_client.dart';
 import '../services/auth_api_service.dart';
 import '../services/auth_service.dart';
+import '../services/billing_api_service.dart';
 import '../services/chat_api_service.dart';
 import '../services/feature_api_service.dart';
 import '../services/plan_api_service.dart';
@@ -22,14 +26,69 @@ import '../services/title_api_service.dart';
 import '../services/user_api_service.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Discover / mock data providers
+// Discover providers
 // ─────────────────────────────────────────────────────────────────────────────
 
-final featuredMovieProvider = Provider<Movie>((_) => MockData.featuredMovie);
+/// Provider-side filters are state so they can drive the UI chips.
+final discoverTypeProvider = StateProvider<String>((_) => 'popular');
+final discoverFeatureTypeProvider = StateProvider<String>((_) => 'movie');
+final discoverLanguageProvider = StateProvider<String>((_) => 'all');
 
-final trendingMoviesProvider = Provider<List<Movie>>(
-  (_) => MockData.trendingMovies,
-);
+Movie _titleToMovie(Title title) {
+  final attr = title.attributes;
+  final isTv = title.type == 'tvshow';
+  return Movie(
+    id: title.id,
+    title: attr.title,
+    year: attr.year?.toString() ?? '',
+    director: isTv ? 'Series' : 'Various',
+    genres: [Genre.all],
+    synopsis: isTv
+        ? '${attr.title} · ${attr.seasonsCount} seasons · '
+              '${attr.subtitlesCount} subtitle tracks'
+        : '${attr.title} · ${attr.subtitlesCount} subtitle tracks',
+    posterUrl: attr.imgUrl,
+    backdropUrl: attr.imgUrl,
+    difficulty: _difficultyFor(attr.subtitlesCount),
+    cefrLevel: CefrLevel.b2,
+    termCount: attr.subtitlesCount,
+    rating: 0,
+    duration: isTv ? '${attr.seasonsCount} seasons' : 'Feature film',
+    vocabTag: isTv ? 'Series' : 'Movie',
+  );
+}
+
+DifficultyBand _difficultyFor(int subtitlesCount) {
+  if (subtitlesCount >= 20) return DifficultyBand.mastery;
+  if (subtitlesCount >= 5) return DifficultyBand.advanced;
+  return DifficultyBand.intermediate;
+}
+
+final discoverProvider = FutureProvider<List<Title>>((ref) async {
+  final service = TitleApiService();
+  return service.discover(
+    discoverType: ref.watch(discoverTypeProvider),
+    featureType: ref.watch(discoverFeatureTypeProvider),
+    languageCode: ref.watch(discoverLanguageProvider),
+  );
+});
+
+final featuredMovieProvider = Provider<Movie?>((ref) {
+  final discoverAsync = ref.watch(discoverProvider);
+  if (discoverAsync.isLoading || discoverAsync.hasError) return null;
+  final titles = discoverAsync.value ?? const <Title>[];
+  if (titles.isEmpty) return null;
+  return _titleToMovie(titles.first);
+});
+
+final trendingMoviesProvider = Provider<List<Movie>>((ref) {
+  final discoverAsync = ref.watch(discoverProvider);
+  if (discoverAsync.isLoading || discoverAsync.hasError) return const [];
+  return (discoverAsync.value ?? const <Title>[])
+      .take(6)
+      .map(_titleToMovie)
+      .toList();
+});
 
 final selectedGenreProvider = StateProvider<Genre>((ref) => Genre.all);
 
@@ -39,7 +98,26 @@ final filteredMoviesProvider = Provider<List<Movie>>((ref) {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Deck
+// Search
+// ─────────────────────────────────────────────────────────────────────────────
+
+final searchQueryProvider = StateProvider<String>((_) => '');
+final searchTypeProvider = StateProvider<String?>((_) => null);
+final searchYearProvider = StateProvider<int?>((_) => null);
+
+final searchResultsProvider = FutureProvider<List<Title>>((ref) async {
+  final query = ref.watch(searchQueryProvider).trim();
+  if (query.length < 3) return const [];
+  final service = TitleApiService();
+  return service.search(
+    query: query,
+    type: ref.watch(searchTypeProvider),
+    year: ref.watch(searchYearProvider),
+  );
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Deck (local only — no backend endpoints exist)
 // ─────────────────────────────────────────────────────────────────────────────
 
 class DeckNotifier extends StateNotifier<List<VocabTerm>> {
@@ -106,15 +184,25 @@ class AuthState {
 
 class AuthNotifier extends StateNotifier<AuthState> {
   AuthNotifier() : super(const AuthState()) {
+    DioClient.onSessionExpired = _handleSessionExpired;
     _init();
   }
 
   final _authService = AuthApiService();
 
+  void _handleSessionExpired() {
+    if (!mounted) return;
+    state = const AuthState(
+      status: AuthStatus.unauthenticated,
+      error: 'Your session expired. Please sign in again.',
+    );
+  }
+
   /// On cold start — check if stored tokens exist.
   Future<void> _init() async {
     final hasToken = await TokenStorage.hasTokens();
     final userId = await TokenStorage.userId();
+    if (!mounted) return;
     state = AuthState(
       status: hasToken ? AuthStatus.authenticated : AuthStatus.unauthenticated,
       userId: userId,
@@ -125,16 +213,17 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = state.copyWith(status: AuthStatus.unknown, error: null);
     try {
       final tokens = await _authService.login(email: email, password: password);
+      if (!mounted) return;
       state = AuthState(
         status: AuthStatus.authenticated,
         userId: tokens.userId,
       );
     } catch (e) {
-      // DioException wraps ApiException — e.toString() gives the clean message
-      final msg = e is DioException && e.error != null
-          ? e.error.toString()
-          : e.toString();
-      state = AuthState(status: AuthStatus.unauthenticated, error: msg);
+      if (!mounted) return;
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        error: _errorMessage(e),
+      );
       rethrow;
     }
   }
@@ -143,25 +232,51 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String email,
     required String password,
     String? name,
+    String nativeLanguage = 'en',
   }) async {
     state = state.copyWith(status: AuthStatus.unknown, error: null);
     try {
-      await _authService.register(email: email, password: password, name: name);
+      await _authService.register(
+        email: email,
+        password: password,
+        name: name,
+        nativeLanguage: nativeLanguage,
+      );
       // Auto-login after register
       await login(email: email, password: password);
     } catch (e) {
-      final msg = e is DioException && e.error != null
-          ? e.error.toString()
-          : e.toString();
-      state = AuthState(status: AuthStatus.unauthenticated, error: msg);
+      if (!mounted) return;
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        error: _errorMessage(e),
+      );
       rethrow;
     }
   }
 
   Future<void> logout() async {
     await _authService.logout();
+    if (!mounted) return;
     state = const AuthState(status: AuthStatus.unauthenticated);
   }
+
+  Future<void> generateOtp(String email) => _authService.generateOtp(email);
+
+  Future<void> validateOtp(String email, int otp) =>
+      _authService.validateOtp(email, otp);
+
+  Future<void> requestPasswordReset(String email) =>
+      _authService.requestPasswordReset(email);
+
+  Future<void> verifyPasswordReset({
+    required String email,
+    required int otp,
+    required String password,
+  }) => _authService.verifyPasswordReset(
+    email: email,
+    otp: otp,
+    password: password,
+  );
 }
 
 final authProvider = StateNotifierProvider<AuthNotifier, AuthState>(
@@ -174,47 +289,68 @@ final authProvider = StateNotifierProvider<AuthNotifier, AuthState>(
 
 final agentChatOpenProvider = StateProvider<bool>((_) => false);
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Agent chat messages — wired to real SSE backend
-// ─────────────────────────────────────────────────────────────────────────────
-
 class AgentChatState {
   final List<ChatMessage> messages;
   final bool isTyping;
+  final bool isLoadingChat;
   final String? activeChatUid;
   final String? error;
-  final String? lastUserMessage; // Store for retry
-  final String? lastMessageUid; // Store for idempotent retry
+  final String? lastUserMessage;
+  final String? lastMessageUid;
+  final bool hasMoreMessages;
+  final bool isLoadingOlder;
+  final String? oldestAfterUid;
+  final double? oldestAfterDate;
 
   const AgentChatState({
     required this.messages,
     this.isTyping = false,
+    this.isLoadingChat = false,
     this.activeChatUid,
     this.error,
     this.lastUserMessage,
     this.lastMessageUid,
+    this.hasMoreMessages = false,
+    this.isLoadingOlder = false,
+    this.oldestAfterUid,
+    this.oldestAfterDate,
   });
 
   AgentChatState copyWith({
     List<ChatMessage>? messages,
     bool? isTyping,
+    bool? isLoadingChat,
     String? activeChatUid,
     String? error,
     String? lastUserMessage,
     String? lastMessageUid,
+    bool? hasMoreMessages,
+    bool? isLoadingOlder,
+    String? oldestAfterUid,
+    double? oldestAfterDate,
+    bool clearActiveChatUid = false,
+    bool clearError = false,
   }) => AgentChatState(
     messages: messages ?? this.messages,
     isTyping: isTyping ?? this.isTyping,
-    activeChatUid: activeChatUid ?? this.activeChatUid,
-    error: error,
+    isLoadingChat: isLoadingChat ?? this.isLoadingChat,
+    activeChatUid: clearActiveChatUid
+        ? null
+        : (activeChatUid ?? this.activeChatUid),
+    error: clearError ? null : (error ?? this.error),
     lastUserMessage: lastUserMessage ?? this.lastUserMessage,
     lastMessageUid: lastMessageUid ?? this.lastMessageUid,
+    hasMoreMessages: hasMoreMessages ?? this.hasMoreMessages,
+    isLoadingOlder: isLoadingOlder ?? this.isLoadingOlder,
+    oldestAfterUid: oldestAfterUid ?? this.oldestAfterUid,
+    oldestAfterDate: oldestAfterDate ?? this.oldestAfterDate,
   );
 }
 
 class AgentChatNotifier extends StateNotifier<AgentChatState> {
-  AgentChatNotifier() : super(AgentChatState(messages: [_welcomeMessage()]));
+  AgentChatNotifier(this._ref) : super(AgentChatState(messages: [_welcomeMessage()]));
 
+  final Ref _ref;
   final _chatService = ChatApiService();
   final _uuid = const Uuid();
 
@@ -227,43 +363,64 @@ class AgentChatNotifier extends StateNotifier<AgentChatState> {
     timestamp: DateTime.now(),
   );
 
-  // ── Ensure a chat session exists on the server ──────────────────────────
-
-  Future<String> _ensureChatSession() async {
-    if (state.activeChatUid != null) return state.activeChatUid!;
-    final uid = await _chatService.createChat(title: 'Phrase Assistant');
-    state = state.copyWith(activeChatUid: uid);
-    return uid;
-  }
-
   // ── Load an existing chat session ────────────────────────────────────────
 
   Future<void> loadChat(String chatUid) async {
+    state = state.copyWith(isLoadingChat: true, clearError: true);
     try {
-      final messages = await _chatService.getMessages(chatUid);
-
-      // Convert backend messages to ChatMessage objects
-      final chatMessages = messages.map((m) {
-        final role = m['role'] == 'user' ? MessageRole.user : MessageRole.agent;
-        final timestamp = m['created_at'] != null
-            ? DateTime.tryParse(m['created_at'].toString()) ?? DateTime.now()
-            : DateTime.now();
-
-        return ChatMessage(
-          id: m['uid']?.toString() ?? _uuid.v4(),
-          text: m['content']?.toString() ?? '',
-          role: role,
-          timestamp: timestamp,
-        );
-      }).toList();
+      final page = await _chatService.getMessages(chatUid, limit: 50);
+      final messages = _decodeMessages(page.items, newestFirst: true);
 
       state = AgentChatState(
-        messages: chatMessages.isEmpty ? [_welcomeMessage()] : chatMessages,
+        messages: messages.isEmpty ? [_welcomeMessage()] : messages,
         activeChatUid: chatUid,
+        isLoadingChat: false,
+        hasMoreMessages: page.hasMore,
+        oldestAfterUid: page.afterUid,
+        oldestAfterDate: page.afterDate,
       );
     } catch (e) {
-      state = state.copyWith(error: e.toString());
+      if (!mounted) return;
+      state = AgentChatState(
+        messages: [_welcomeMessage()],
+        activeChatUid: chatUid,
+        isLoadingChat: false,
+        error: _errorMessage(e),
+      );
       rethrow;
+    }
+  }
+
+  void clearError() => state = state.copyWith(clearError: true);
+
+  /// Fetch the previous page of messages (keyset pagination).
+  Future<void> loadOlderMessages() async {
+    final chatUid = state.activeChatUid;
+    if (chatUid == null || state.isLoadingOlder || !state.hasMoreMessages) {
+      return;
+    }
+    state = state.copyWith(isLoadingOlder: true, clearError: true);
+    try {
+      final page = await _chatService.getMessages(
+        chatUid,
+        afterUid: state.oldestAfterUid,
+        afterDate: state.oldestAfterDate,
+        limit: 50,
+      );
+      final older = _decodeMessages(page.items, newestFirst: true);
+      state = state.copyWith(
+        messages: [...older, ...state.messages],
+        isLoadingOlder: false,
+        hasMoreMessages: page.hasMore,
+        oldestAfterUid: page.afterUid ?? state.oldestAfterUid,
+        oldestAfterDate: page.afterDate ?? state.oldestAfterDate,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(
+        isLoadingOlder: false,
+        error: _errorMessage(e),
+      );
     }
   }
 
@@ -271,106 +428,116 @@ class AgentChatNotifier extends StateNotifier<AgentChatState> {
 
   Future<void> deleteChat(String chatUid) async {
     await _chatService.deleteChat(chatUid);
-
-    // If the deleted chat was the active one, clear it
-    if (state.activeChatUid == chatUid) {
-      clear();
-    }
+    _ref.read(chatHistoryProvider.notifier).refresh();
+    if (state.activeChatUid == chatUid) clear();
   }
 
   // ── Send message ────────────────────────────────────────────────────────
 
   Future<void> sendMessage(String text, {String? reuseMessageUid}) async {
-    if (text.trim().isEmpty) return;
+    final content = text.trim();
+    if (content.isEmpty) return;
 
     final msgUid = reuseMessageUid ?? _uuid.v4();
 
-    // 1. Append user bubble immediately (only if not retrying)
     if (reuseMessageUid == null) {
       final userMsg = ChatMessage(
-        id: 'u_${DateTime.now().millisecondsSinceEpoch}',
-        text: text.trim(),
+        id: 'u_${DateTime.now().microsecondsSinceEpoch}',
+        text: content,
         role: MessageRole.user,
         timestamp: DateTime.now(),
+        messageUid: msgUid,
       );
       state = state.copyWith(
         messages: [...state.messages, userMsg],
         isTyping: true,
-        error: null,
-        lastUserMessage: text.trim(),
+        clearError: true,
+        lastUserMessage: content,
         lastMessageUid: msgUid,
       );
     } else {
-      // Retrying - just set typing state
-      state = state.copyWith(isTyping: true, error: null);
+      state = state.copyWith(isTyping: true, clearError: true);
     }
 
-    try {
-      // 2. Get/create chat session
-      final chatUid = await _ensureChatSession();
+    var accumulated = '';
 
-      // 3. Stream SSE chunks — add agent bubble only when first chunk arrives
+    try {
+      // 1. Create the session on first send. The same message_uid + content is
+      //    used so the backend can treat this as the first turn.
+      var chatUid = state.activeChatUid;
+      if (chatUid == null) {
+        chatUid = await _chatService.createChat(
+          messageUid: msgUid,
+          content: content,
+        );
+        if (!mounted) return;
+        state = state.copyWith(activeChatUid: chatUid);
+        _ref.read(chatHistoryProvider.notifier).refresh();
+      }
+
+      // 2. Stream the assistant answer.
       final sseStream = _chatService.sendMessage(
         chatUid: chatUid,
         messageUid: msgUid,
-        content: text.trim(),
+        content: content,
       );
 
-      String accumulated = '';
       String? agentId;
-      bool firstChunk = true;
+      var finished = false;
 
       await for (final event in sseStream) {
-        if (event.chunk != null && event.chunk!.isNotEmpty) {
-          accumulated += event.chunk!;
+        final chunk = event.content ?? '';
 
-          // Add agent bubble on first chunk
-          if (firstChunk) {
-            agentId = 'a_${DateTime.now().millisecondsSinceEpoch}';
-            final agentMsg = ChatMessage(
-              id: agentId,
-              text: accumulated,
-              role: MessageRole.agent,
-              timestamp: DateTime.now(),
-            );
-            state = state.copyWith(
-              messages: [...state.messages, agentMsg],
-              isTyping: true,
-            );
-            firstChunk = false;
+        if (event.isCached) {
+          // Full answer arrived at once.
+          accumulated = chunk;
+          if (agentId == null) {
+            agentId = _appendAgentMessage(accumulated);
           } else {
-            // Update the agent message with accumulated text
-            final updated = state.messages.map((m) {
-              if (m.id == agentId) {
-                return ChatMessage(
-                  id: m.id,
-                  text: accumulated,
-                  role: m.role,
-                  timestamp: m.timestamp,
-                );
-              }
-              return m;
-            }).toList();
-            state = state.copyWith(messages: updated, isTyping: true);
+            _updateAgentMessage(agentId, accumulated);
           }
+          finished = true;
+          continue;
         }
 
         if (event.status == 'error') {
-          // Handle error status from stream
-          throw Exception(event.chunk ?? 'An error occurred');
+          throw ApiException(
+            chunk.isEmpty ? 'The assistant could not answer.' : chunk,
+          );
         }
 
-        if (event.status == 'success' || event.status == 'error') {
-          break;
+        if (chunk.isNotEmpty) {
+          accumulated += chunk;
+          if (agentId == null) {
+            agentId = _appendAgentMessage(accumulated);
+          } else {
+            _updateAgentMessage(agentId, accumulated);
+          }
+        }
+
+        if (event.status == 'success') {
+          finished = true;
         }
       }
 
-      state = state.copyWith(isTyping: false);
+      if (!mounted) return;
+      state = state.copyWith(
+        isTyping: false,
+        // A cached event has no explicit success frame.
+        hasMoreMessages: state.hasMoreMessages,
+      );
+      if (!finished && accumulated.isEmpty) {
+        throw const ApiException('The assistant returned no answer.');
+      }
+      _ref.read(chatHistoryProvider.notifier).refresh();
     } catch (e) {
-      // Show error message with retry capability
+      if (!mounted) return;
       final errMsg = ChatMessage(
-        id: 'err_${DateTime.now().millisecondsSinceEpoch}',
-        text: _formatErrorMessage(e),
+        id: 'err_${DateTime.now().microsecondsSinceEpoch}',
+        text: accumulated.isEmpty
+            ? _errorMessage(e)
+            : 'The answer above was delivered, but the server could not '
+                  'save it. It may be lost after reloading this chat.',
         role: MessageRole.agent,
         timestamp: DateTime.now(),
         isError: true,
@@ -379,9 +546,44 @@ class AgentChatNotifier extends StateNotifier<AgentChatState> {
       state = state.copyWith(
         messages: [...state.messages, errMsg],
         isTyping: false,
-        error: e.toString(),
+        error: _errorMessage(e),
       );
     }
+  }
+
+  String _appendAgentMessage(String text) {
+    final id = 'a_${DateTime.now().microsecondsSinceEpoch}';
+    state = state.copyWith(
+      messages: [
+        ...state.messages,
+        ChatMessage(
+          id: id,
+          text: text,
+          role: MessageRole.agent,
+          timestamp: DateTime.now(),
+        ),
+      ],
+      isTyping: true,
+    );
+    return id;
+  }
+
+  void _updateAgentMessage(String id, String text) {
+    state = state.copyWith(
+      messages: state.messages
+          .map(
+            (m) => m.id == id
+                ? ChatMessage(
+                    id: m.id,
+                    text: text,
+                    role: m.role,
+                    timestamp: m.timestamp,
+                  )
+                : m,
+          )
+          .toList(),
+      isTyping: true,
+    );
   }
 
   // ── Retry last failed message ───────────────────────────────────────────
@@ -389,41 +591,15 @@ class AgentChatNotifier extends StateNotifier<AgentChatState> {
   Future<void> retryLastMessage() async {
     if (state.lastUserMessage == null || state.lastMessageUid == null) return;
 
-    // Remove the error message
     final messagesWithoutError = state.messages
         .where((m) => m.messageUid != state.lastMessageUid || !m.isError)
         .toList();
 
     state = state.copyWith(messages: messagesWithoutError);
-
-    // Retry with the same message UID for idempotency
     await sendMessage(
       state.lastUserMessage!,
       reuseMessageUid: state.lastMessageUid,
     );
-  }
-
-  // ── Format error message ────────────────────────────────────────────────
-
-  String _formatErrorMessage(dynamic error) {
-    final errorStr = error.toString();
-
-    if (errorStr.contains('SocketException') ||
-        errorStr.contains('Failed host lookup')) {
-      return 'Unable to connect to server. Please check your internet connection.';
-    } else if (errorStr.contains('TimeoutException')) {
-      return 'Request timed out. Please try again.';
-    } else if (errorStr.contains('401') || errorStr.contains('Unauthorized')) {
-      return 'Authentication failed. Please log in again.';
-    } else if (errorStr.contains('429') ||
-        errorStr.contains('Too Many Requests')) {
-      return 'Too many requests. Please wait a moment and try again.';
-    } else if (errorStr.contains('500') ||
-        errorStr.contains('Internal Server Error')) {
-      return 'Server error occurred. Please try again later.';
-    } else {
-      return 'Something went wrong. Please try again.';
-    }
   }
 
   // ── Clear conversation ──────────────────────────────────────────────────
@@ -431,59 +607,170 @@ class AgentChatNotifier extends StateNotifier<AgentChatState> {
   void clear() {
     state = AgentChatState(
       messages: [
-        _welcomeMessage(id: 'welcome_${DateTime.now().millisecondsSinceEpoch}'),
+        _welcomeMessage(id: 'welcome_${DateTime.now().microsecondsSinceEpoch}'),
       ],
-      activeChatUid: null,
     );
+  }
+
+  List<ChatMessage> _decodeMessages(
+    List<Map<String, dynamic>> items, {
+    required bool newestFirst,
+  }) {
+    final decoded = items
+        .map((m) {
+          final role = m['role'] == 'user'
+              ? MessageRole.user
+              : MessageRole.agent;
+          final timestamp =
+              DateTime.tryParse(m['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now();
+          final serverId = m['id']?.toString() ?? m['message_uid']?.toString();
+          return ChatMessage(
+            id: 'srv_${serverId ?? _uuid.v4()}',
+            text: (m['content'] ?? '').toString(),
+            role: role,
+            timestamp: timestamp,
+            isError: m['status'] == 'error',
+            messageUid: m['message_uid']?.toString(),
+          );
+        })
+        .where((m) => m.text.trim().isNotEmpty)
+        .toList();
+
+    return newestFirst ? decoded.reversed.toList() : decoded;
   }
 }
 
 final agentChatProvider =
     StateNotifierProvider<AgentChatNotifier, AgentChatState>(
-      (_) => AgentChatNotifier(),
+      (ref) => AgentChatNotifier(ref),
     );
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Chat history — list of all chat sessions
 // ─────────────────────────────────────────────────────────────────────────────
 
-final chatHistoryProvider = FutureProvider<List<ChatSession>>((ref) async {
-  final chatService = ChatApiService();
-  final sessions = await chatService.getChats();
+class ChatHistoryState {
+  final List<ChatSession> chats;
+  final bool isLoading;
+  final bool isLoadingMore;
+  final bool hasMore;
+  final String? afterUid;
+  final double? afterDate;
+  final String? error;
 
-  // Sort by updated_at descending (most recent first)
-  sessions.sort((a, b) {
-    if (a.updatedAt == null && b.updatedAt == null) return 0;
-    if (a.updatedAt == null) return 1;
-    if (b.updatedAt == null) return -1;
-    return b.updatedAt!.compareTo(a.updatedAt!);
+  const ChatHistoryState({
+    this.chats = const [],
+    this.isLoading = false,
+    this.isLoadingMore = false,
+    this.hasMore = false,
+    this.afterUid,
+    this.afterDate,
+    this.error,
   });
 
-  return sessions;
-});
+  ChatHistoryState copyWith({
+    List<ChatSession>? chats,
+    bool? isLoading,
+    bool? isLoadingMore,
+    bool? hasMore,
+    String? afterUid,
+    double? afterDate,
+    String? error,
+    bool clearError = false,
+  }) => ChatHistoryState(
+    chats: chats ?? this.chats,
+    isLoading: isLoading ?? this.isLoading,
+    isLoadingMore: isLoadingMore ?? this.isLoadingMore,
+    hasMore: hasMore ?? this.hasMore,
+    afterUid: afterUid ?? this.afterUid,
+    afterDate: afterDate ?? this.afterDate,
+    error: clearError ? null : (error ?? this.error),
+  );
+}
+
+class ChatHistoryNotifier extends StateNotifier<ChatHistoryState> {
+  ChatHistoryNotifier() : super(const ChatHistoryState()) {
+    Future.microtask(refresh);
+  }
+
+  final _service = ChatApiService();
+  static const _pageSize = 30;
+
+  Future<void> refresh() async {
+    if (!mounted) return;
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      final page = await _service.getChats(limit: _pageSize);
+      if (!mounted) return;
+      state = ChatHistoryState(
+        chats: page.items,
+        hasMore: page.hasMore,
+        afterUid: page.afterUid,
+        afterDate: page.afterDate,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, error: _errorMessage(e));
+    }
+  }
+
+  Future<void> loadMore() async {
+    if (!mounted || state.isLoadingMore || !state.hasMore) return;
+    state = state.copyWith(isLoadingMore: true, clearError: true);
+    try {
+      final page = await _service.getChats(
+        afterUid: state.afterUid,
+        afterDate: state.afterDate,
+        limit: _pageSize,
+      );
+      if (!mounted) return;
+      state = state.copyWith(
+        chats: [...state.chats, ...page.items],
+        isLoadingMore: false,
+        hasMore: page.hasMore,
+        afterUid: page.afterUid ?? state.afterUid,
+        afterDate: page.afterDate ?? state.afterDate,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(isLoadingMore: false, error: _errorMessage(e));
+    }
+  }
+}
+
+final chatHistoryProvider =
+    StateNotifierProvider<ChatHistoryNotifier, ChatHistoryState>(
+      (_) => ChatHistoryNotifier(),
+    );
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Current User Provider
+// Current user & billing
 // ─────────────────────────────────────────────────────────────────────────────
 
 final currentUserProvider = FutureProvider<User?>((ref) async {
   final auth = ref.watch(authProvider);
+  if (!auth.isAuthenticated) return null;
 
-  if (!auth.isAuthenticated) {
-    return null;
-  }
+  // Let failures surface to the screen so an API/network error is not
+  // misreported as "not signed in". The router still redirects on auth loss.
+  return UserApiService().getProfile();
+});
 
-  try {
-    final userService = UserApiService();
-    return await userService.getProfile();
-  } catch (e) {
-    // If fetching profile fails, return null
-    return null;
-  }
+final userSubscriptionsProvider = FutureProvider<List<Subscription>>((
+  ref,
+) async {
+  final auth = ref.watch(authProvider);
+  if (!auth.isAuthenticated) return const [];
+  return UserApiService().getSubscriptions();
+});
+
+final pricingProvider = FutureProvider<List<PlanWithFeatures>>((ref) async {
+  return BillingApiService().getPricing();
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Feature Providers - StateNotifier version (existing)
+// Feature Providers (admin)
 // ─────────────────────────────────────────────────────────────────────────────
 
 class FeatureState {
@@ -512,9 +799,7 @@ class FeatureState {
     R Function()? loading,
     R Function(Object error, StackTrace stackTrace)? error,
   }) {
-    if (isLoading) {
-      return loading?.call() ?? data(this);
-    }
+    if (isLoading) return loading?.call() ?? data(this);
     if (this.error != null) {
       return error?.call(this.error!, StackTrace.current) ?? data(this);
     }
@@ -523,128 +808,90 @@ class FeatureState {
 }
 
 class FeatureNotifier extends StateNotifier<FeatureState> {
-  FeatureNotifier() : super(const FeatureState());
+  FeatureNotifier(this._ref) : super(const FeatureState()) {
+    Future.microtask(loadFeatures);
+  }
 
+  final Ref _ref;
   final _featureService = FeatureApiService();
 
   Future<void> loadFeatures() async {
+    if (!mounted) return;
     state = state.copyWith(isLoading: true, error: null);
     try {
       final features = await _featureService.getFeatures();
+      if (!mounted) return;
       state = state.copyWith(features: features, isLoading: false);
     } catch (e) {
-      final msg = e is DioException && e.error != null
-          ? e.error.toString()
-          : e.toString();
-      state = state.copyWith(isLoading: false, error: msg);
-      rethrow;
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, error: _errorMessage(e));
     }
   }
 
   Future<void> createFeature({
-    required String title,
+    required String name,
     required String description,
-    required bool isActive,
-    String? imageUrl,
+    required int quantity,
+    required String unit,
   }) async {
-    try {
-      final feature = await _featureService.createFeature(
-        title: title,
-        description: description,
-        isActive: isActive,
-        imageUrl: imageUrl,
-      );
-      state = state.copyWith(features: [...state.features, feature]);
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
-      rethrow;
-    }
-  }
-
-  Future<void> updateFeature({
-    required String id,
-    String? title,
-    String? description,
-    bool? isActive,
-    String? imageUrl,
-  }) async {
-    try {
-      final feature = await _featureService.updateFeature(
-        id: id,
-        title: title,
-        description: description,
-        isActive: isActive,
-        imageUrl: imageUrl,
-      );
-      state = state.copyWith(
-        features: state.features.map((f) => f.id == id ? feature : f).toList(),
-      );
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
-      rethrow;
-    }
-  }
-
-  Future<void> deleteFeature(String id) async {
-    try {
-      await _featureService.deleteFeature(id);
-      state = state.copyWith(
-        features: state.features.where((f) => f.id != id).toList(),
-      );
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
-      rethrow;
-    }
+    await _featureService.createFeature(
+      name: name,
+      description: description,
+      quantity: quantity,
+      unit: unit,
+    );
+    // `POST /feature` returns `FeatureSchema` (no id), so re-fetch the
+    // list to obtain the server-assigned identifiers before plans can use them.
+    await loadFeatures();
+    _ref.invalidate(featuresProvider);
   }
 }
 
 final featureProvider = StateNotifierProvider<FeatureNotifier, FeatureState>(
-  (_) => FeatureNotifier(),
+  (ref) => FeatureNotifier(ref),
 );
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Feature Providers - FutureProvider versions (new)
-// ─────────────────────────────────────────────────────────────────────────────
+final featureStateProvider = featureProvider;
 
 final featuresProvider = FutureProvider<List<Feature>>((ref) async {
-  final featureService = FeatureApiService();
-  return await featureService.getFeatures();
-});
-
-final featureByIdProvider = FutureProvider.family<Feature?, String>((
-  ref,
-  id,
-) async {
-  final featureService = FeatureApiService();
-  return await featureService.getFeatureById(id);
+  return FeatureApiService().getFeatures();
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Plan Providers - StateNotifier version (existing)
+// Plan Providers (admin)
 // ─────────────────────────────────────────────────────────────────────────────
 
 class PlanState {
   final List<Plan> plans;
   final bool isLoading;
   final String? error;
+  final String statusFilter;
 
-  const PlanState({this.plans = const [], this.isLoading = false, this.error});
+  const PlanState({
+    this.plans = const [],
+    this.isLoading = false,
+    this.error,
+    this.statusFilter = 'active',
+  });
 
-  PlanState copyWith({List<Plan>? plans, bool? isLoading, String? error}) =>
-      PlanState(
-        plans: plans ?? this.plans,
-        isLoading: isLoading ?? this.isLoading,
-        error: error,
-      );
+  PlanState copyWith({
+    List<Plan>? plans,
+    bool? isLoading,
+    String? error,
+    String? statusFilter,
+  }) => PlanState(
+    plans: plans ?? this.plans,
+    isLoading: isLoading ?? this.isLoading,
+    error: error,
+    statusFilter: statusFilter ?? this.statusFilter,
+  );
 
   R when<R>({
     required R Function(PlanState state) data,
     R Function()? loading,
     R Function(Object error, StackTrace stackTrace)? error,
   }) {
-    if (isLoading) {
-      return loading?.call() ?? data(this);
-    }
+    if (isLoading) return loading?.call() ?? data(this);
     if (this.error != null) {
       return error?.call(this.error!, StackTrace.current) ?? data(this);
     }
@@ -653,143 +900,224 @@ class PlanState {
 }
 
 class PlanNotifier extends StateNotifier<PlanState> {
-  PlanNotifier() : super(const PlanState());
+  PlanNotifier(this._ref) : super(const PlanState()) {
+    Future.microtask(loadPlans);
+  }
 
+  final Ref _ref;
   final _planService = PlanApiService();
 
-  Future<void> loadPlans() async {
-    state = state.copyWith(isLoading: true, error: null);
+  Future<void> loadPlans({String? status}) async {
+    final filter = status ?? state.statusFilter;
+    if (!mounted) return;
+    state = state.copyWith(
+      isLoading: true,
+      error: null,
+      statusFilter: filter,
+    );
     try {
-      final plans = await _planService.getPlans();
+      final plans = await _planService.getPlans(status: filter);
+      if (!mounted) return;
       state = state.copyWith(plans: plans, isLoading: false);
     } catch (e) {
-      final msg = e is DioException && e.error != null
-          ? e.error.toString()
-          : e.toString();
-      state = state.copyWith(isLoading: false, error: msg);
-      rethrow;
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, error: _errorMessage(e));
     }
   }
 
   Future<void> createPlan({
     required String name,
-    required double price,
-    required String description,
-    required List<String> features,
-    bool isActive = true,
+    required double priceAmount,
+    required String benefit,
+    required String status,
+    required String planBillingType,
   }) async {
-    try {
-      final plan = await _planService.createPlan(
-        name: name,
-        price: price,
-        description: description,
-        features: features,
-        isActive: isActive,
-      );
-      state = state.copyWith(plans: [...state.plans, plan]);
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
-      rethrow;
-    }
+    await _planService.createPlan(
+      name: name,
+      priceAmount: priceAmount,
+      benefit: benefit,
+      status: status,
+      planBillingType: planBillingType,
+    );
+    await loadPlans();
+    _invalidateReferenceData();
   }
 
   Future<void> updatePlan({
-    required String id,
-    String? name,
-    double? price,
-    String? description,
-    List<String>? features,
-    bool? isActive,
+    required int id,
+    double? priceAmount,
+    String? benefit,
+    String? status,
   }) async {
-    try {
-      final plan = await _planService.updatePlan(
-        id: id,
-        name: name,
-        price: price,
-        description: description,
-        features: features,
-        isActive: isActive,
-      );
-      state = state.copyWith(
-        plans: state.plans.map((p) => p.id == id ? plan : p).toList(),
-      );
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
-      rethrow;
-    }
+    await _planService.updatePlan(
+      id: id,
+      priceAmount: priceAmount,
+      benefit: benefit,
+      status: status,
+    );
+    await loadPlans();
+    _invalidateReferenceData();
   }
 
-  Future<void> deletePlan(String id) async {
-    try {
-      await _planService.deletePlan(id);
-      state = state.copyWith(
-        plans: state.plans.where((p) => p.id != id).toList(),
-      );
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
-      rethrow;
-    }
+  Future<void> deletePlan(int id) async {
+    await _planService.deletePlan(id);
+    if (!mounted) return;
+    state = state.copyWith(
+      plans: state.plans.where((p) => p.id != id).toList(),
+      error: null,
+    );
+    _invalidateReferenceData();
   }
 
-  Future<void> addFeatureToPlan(String planId, String featureId) async {
-    try {
-      await _planService.addFeatureToPlan(planId, featureId);
-      await loadPlans(); // Refresh plans to update features list
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
-      rethrow;
-    }
+  Future<void> addFeatureToPlan({
+    required int planId,
+    required int featureId,
+    required int usageLimit,
+  }) async {
+    await _planService.addFeatureToPlan(
+      planId: planId,
+      featureId: featureId,
+      usageLimit: usageLimit,
+    );
+    _invalidateReferenceData();
   }
 
-  Future<void> removeFeatureFromPlan(String planId, String featureId) async {
-    try {
-      await _planService.removeFeatureFromPlan(planId, featureId);
-      await loadPlans(); // Refresh plans to update features list
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
-      rethrow;
-    }
+  Future<void> removeFeatureFromPlan(int planFeatureId) async {
+    await _planService.removeFeatureFromPlan(planFeatureId);
+    _invalidateReferenceData();
+  }
+
+  void _invalidateReferenceData() {
+    _ref.invalidate(planFeaturesProvider);
+    _ref.invalidate(plansProvider);
+    _ref.invalidate(pricingProvider);
   }
 }
 
 final planProvider = StateNotifierProvider<PlanNotifier, PlanState>(
-  (_) => PlanNotifier(),
+  (ref) => PlanNotifier(ref),
 );
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Plan Providers - FutureProvider versions (new)
-// ─────────────────────────────────────────────────────────────────────────────
+final planStateProvider = planProvider;
 
 final plansProvider = FutureProvider<List<Plan>>((ref) async {
-  final planService = PlanApiService();
-  return await planService.getPlans();
+  return PlanApiService().getPlans();
 });
 
-final planByIdProvider = FutureProvider.family<Plan?, String>((ref, id) async {
-  final planService = PlanApiService();
-  return await planService.getPlanById(id);
-});
-
-final planFeaturesProvider = FutureProvider.family<List<PlanFeature>, String>((
+final planFeaturesProvider = FutureProvider<List<PlanWithFeatures>>((
   ref,
-  planId,
 ) async {
-  final planService = PlanApiService();
-  return await planService.getPlanFeatures(planId);
+  return PlanApiService().getPlanFeatures();
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Title Providers - wired to real backend
+// Title details
 // ─────────────────────────────────────────────────────────────────────────────
 
-final discoverProvider = FutureProvider<List<Title>>((ref) async {
-  final titleService = TitleApiService();
-  return await titleService.discover();
-});
+class TitleDetailsParams {
+  final String id;
+  final String language;
+  final bool byImdb;
 
-final searchProvider = FutureProvider<List<Title>>((ref) async {
-  final titleService = TitleApiService();
-  return await titleService.search(query: ref.watch(searchQueryProvider) ?? '');
-});
+  const TitleDetailsParams({
+    required this.id,
+    required this.language,
+    this.byImdb = false,
+  });
 
-final searchQueryProvider = StateProvider<String?>((_) => null);
+  @override
+  bool operator ==(Object other) =>
+      other is TitleDetailsParams &&
+      other.id == id &&
+      other.language == language &&
+      other.byImdb == byImdb;
+
+  @override
+  int get hashCode => Object.hash(id, language, byImdb);
+}
+
+class TitleDetailsData {
+  final Title title;
+  final List<Translation> translations;
+  final String? translationsError;
+
+  const TitleDetailsData({
+    required this.title,
+    required this.translations,
+    this.translationsError,
+  });
+}
+
+/// Resolves a title and its extracted phrases.
+///
+/// Discover/search returns a `feature_id` while the translations endpoint needs
+/// an IMDb id. We therefore resolve metadata first (unless [byImdb] is set) and
+/// then request translations for the requested subtitle language.
+final titleDetailsProvider =
+    FutureProvider.family<TitleDetailsData, TitleDetailsParams>((
+      ref,
+      params,
+    ) async {
+      final service = TitleApiService();
+
+      List<Title> results;
+      if (params.byImdb) {
+        results = await service.search(imdbId: params.id);
+      } else {
+        final featureId = int.tryParse(params.id);
+        results = featureId == null
+            ? const []
+            : await service.search(featureId: featureId);
+        if (results.isEmpty) {
+          results = await service.search(imdbId: params.id);
+        }
+      }
+
+      if (results.isEmpty) {
+        throw ApiException('Title "${params.id}" was not found.');
+      }
+
+      final title = results.first;
+      final imdbId = title.attributes.imdbIdString;
+      if (imdbId == null || imdbId.isEmpty) {
+        return TitleDetailsData(
+          title: title,
+          translations: const [],
+          translationsError: 'This title has no IMDb id, so phrases cannot be '
+              'loaded.',
+        );
+      }
+
+      try {
+        final translations = await service.getTranslations(
+          imdbId,
+          params.language,
+        );
+        return TitleDetailsData(title: title, translations: translations);
+      } catch (e) {
+        return TitleDetailsData(
+          title: title,
+          translations: const [],
+          translationsError: _errorMessage(e),
+        );
+      }
+    });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Public wrapper so widgets can render the same clean message as providers.
+String uiErrorMessage(Object error) => _errorMessage(error);
+
+String _errorMessage(Object error) {
+  if (error is DioException) {
+    final inner = error.error;
+    if (inner is ApiException) return inner.message;
+    if (inner != null) return inner.toString();
+    return error.message ?? 'Request failed';
+  }
+  if (error is ApiException) return error.message;
+  final text = error.toString();
+  return text.replaceFirst('Exception: ', '');
+}
