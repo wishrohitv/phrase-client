@@ -1,4 +1,4 @@
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cached_network_image_ce/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:shimmer/shimmer.dart';
 
@@ -41,7 +41,7 @@ class MovieCard extends StatelessWidget {
                       highlightColor: AppColors.ui03,
                       child: Container(color: AppColors.ui02),
                     ),
-                    errorWidget: (ctx, url, err) => Container(
+                    errorBuilder: (ctx, url, err) => Container(
                       color: AppColors.ui02,
                       child: const Icon(
                         Icons.movie_outlined,

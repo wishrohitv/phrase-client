@@ -21,7 +21,16 @@ abstract class AppTheme {
         outline: AppColors.ui02,
         surfaceContainerHighest: AppColors.ui02,
       ),
-      textTheme: GoogleFonts.ibmPlexSansTextTheme(base.textTheme).copyWith(
+      // google_fonts 9 builds its *TextTheme helpers on the new `material_ui`
+      // package, whose TextTheme is a different type from the SDK one. Build
+      // a Flutter TextTheme directly from the shared Google Fonts TextStyles.
+      textTheme: TextTheme(
+        displaySmall: GoogleFonts.ibmPlexSans(
+          fontSize: 36,
+          fontWeight: FontWeight.w300,
+          color: AppColors.textPrimary,
+          letterSpacing: -0.5,
+        ),
         displayLarge: GoogleFonts.ibmPlexSans(
           fontSize: 54,
           fontWeight: FontWeight.w300,

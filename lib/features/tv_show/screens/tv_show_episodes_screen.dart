@@ -1,4 +1,4 @@
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cached_network_image_ce/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -121,7 +121,7 @@ class TVShowEpisodesScreen extends ConsumerWidget {
                         imageUrl: attr.imgUrl,
                         fit: BoxFit.cover,
                         placeholder: (ctx, val) => Container(color: AppColors.ui02),
-                        errorWidget: (ctx, url, err) => Container(color: AppColors.ui02),
+                        errorBuilder: (ctx, url, err) => Container(color: AppColors.ui02),
                       ),
                     // Scrim
                     Container(
