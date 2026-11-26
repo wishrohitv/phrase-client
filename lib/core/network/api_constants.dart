@@ -1,6 +1,15 @@
 abstract class ApiConstants {
-  // Change to your machine's LAN IP when testing on a physical device.
-  static const String baseUrl = 'http://localhost:8000/api';
+  /// Base URL of the backend API.
+  ///
+  /// Injected at build time with `--dart-define`, e.g.:
+  ///   flutter build web --dart-define=BACKEND_HOST=https://api.example.com/api
+  ///
+  /// CI passes this from the `BACKEND_HOST` GitHub secret. The default is kept
+  /// for local development so plain `flutter run` still works out of the box.
+  static const String baseUrl = String.fromEnvironment(
+    'BACKEND_HOST',
+    defaultValue: 'http://localhost:8000/api',
+  );
 
   // ── Auth ────────────────────────────────────────────────────────────────
   static const String register = '/auth/register';
