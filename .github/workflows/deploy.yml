@@ -1,7 +1,8 @@
 name: Deploy Flutter Web to Vercel
 
-# Builds the Flutter web app in GitHub Actions and uploads the prebuilt output
-# to Vercel (no duplicate build on Vercel's side).
+# main   -> Vercel production deployment
+# deploy -> Vercel preview deployment (development branch)
+# Builds run in GitHub Actions; Vercel only receives the prebuilt output.
 on:
   push:
     branches: [deploy, main]
@@ -29,9 +30,25 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Validate BACKEND_HOST secret
+      - name: Resolve deployment target
+        id: target
         env:
           BACKEND_HOST: ${{ secrets.BACKEND_HOST }}
+          BACKEND_HOST_PREVIEW: ${{ secrets.BACKEND_HOST_PREVIEW }}
+        run: |
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "environment=production" >> "$GITHUB_OUTPUT"
+            echo "prod_flag=--prod" >> "$GITHUB_OUTPUT"
+            echo "backend_host=$BACKEND_HOST" >> "$GITHUB_OUTPUT"
+          else
+            echo "environment=preview" >> "$GITHUB_OUTPUT"
+            echo "prod_flag=" >> "$GITHUB_OUTPUT"
+            echo "backend_host=${BACKEND_HOST_PREVIEW:-$BACKEND_HOST}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate backend host
+        env:
+          BACKEND_HOST: ${{ steps.target.outputs.backend_host }}
         run: |
           if [ -z "$BACKEND_HOST" ]; then
             echo "::error::BACKEND_HOST secret is missing. Add it under Settings > Secrets and variables > Actions."
@@ -42,14 +59,14 @@ jobs:
         run: npm install --global vercel@latest
 
       - name: Pull Vercel environment information
-        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+        run: vercel pull --yes --environment=${{ steps.target.outputs.environment }} --token=${{ secrets.VERCEL_TOKEN }}
 
       # vercel build executes buildCommand from vercel.json locally in this
       # runner, so Flutter here is the same Flutter used for the real build.
       - name: Build Flutter web app
         env:
-          BACKEND_HOST: ${{ secrets.BACKEND_HOST }}
-        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+          BACKEND_HOST: ${{ steps.target.outputs.backend_host }}
+        run: vercel build ${{ steps.target.outputs.prod_flag }} --token=${{ secrets.VERCEL_TOKEN }}
 
       - name: Deploy prebuilt output to Vercel
-        run: vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}
+        run: vercel deploy --prebuilt ${{ steps.target.outputs.prod_flag }} --token=${{ secrets.VERCEL_TOKEN }}
